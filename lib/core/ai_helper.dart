@@ -4,10 +4,11 @@ class AIHelper {
   static List<double> embed(String text) {
     text = text.toLowerCase();
 
-    List<double> vec = List.filled(10, 0);
+    List<double> vec = List.filled(60, 0);
 
     for (int i = 0; i < text.length; i++) {
-      vec[text.codeUnitAt(i) % 10] += 1;
+      int index = text.codeUnitAt(i) % 60;
+      vec[index] += 1;
     }
 
     return vec;

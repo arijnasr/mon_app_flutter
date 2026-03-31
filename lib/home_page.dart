@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:file_picker/file_picker.dart';
 import 'dart:io';
 
 import 'core/db_helper.dart';
 import 'core/ai_helper.dart';
 
 class HomePage extends StatefulWidget {
+  const HomePage({super.key});
+
   @override
   State<HomePage> createState() => _HomePageState();
 }
@@ -13,10 +16,9 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   final db = DBHelper();
   final picker = ImagePicker();
-  final TextEditingController searchController = TextEditingController();
 
-  List<Map<String, dynamic>> data = [];
-  List<Map<String, dynamic>> filtered = [];
+  List<Map<String, Object?>> data = [];
+  List<Map<String, Object?>> filtered = [];
 
   @override
   void initState() {
@@ -24,7 +26,7 @@ class _HomePageState extends State<HomePage> {
     load();
   }
 
-  Future<void> load() async {
+  Future load() async {
     final res = await db.getAll();
     setState(() {
       data = res;
@@ -33,95 +35,147 @@ class _HomePageState extends State<HomePage> {
   }
 
   void search(String query) {
-    if (query.isEmpty) {
-      setState(() => filtered = data);
-      return;
+    try {
+      if (query.isEmpty) {
+        setState(() => filtered = data);
+        return;
+      }
+
+      final qVec = AIHelper.embed(query);
+
+      var result = data.map((e) {
+        final vec = AIHelper.parse(e['embedding'] as String);
+        final score = AIHelper.similarity(qVec, vec);
+        return {...e, 'score': score};
+      }).toList();
+
+      result = result.where((e) => (e['score'] as double) > 0.1).toList();
+
+      result.sort((a, b) =>
+          (b['score'] as double).compareTo(a['score'] as double));
+
+      setState(() => filtered = result);
+    } catch (e) {
+      print("SEARCH ERROR: $e");
     }
-
-    final qVec = AIHelper.embed(query);
-
-    var result = data.map((e) {
-      final vec = AIHelper.parse(e['embedding']);
-      final score = AIHelper.similarity(qVec, vec);
-      return {...e, 'score': score};
-    }).toList();
-
-    result.sort((a, b) => b['score'].compareTo(a['score']));
-
-    setState(() {
-      filtered = result;
-    });
   }
 
-  Future<void> add() async {
+  Future addImage() async {
     final img = await picker.pickImage(source: ImageSource.gallery);
     if (img == null) return;
+    saveFile(img.path, 'image');
+  }
 
-    TextEditingController c = TextEditingController();
+  Future addFile() async {
+    final result = await FilePicker.platform.pickFiles();
+    if (result == null) return;
+
+    final path = result.files.single.path!;
+    final ext = path.split('.').last.toLowerCase();
+
+    String type = 'doc';
+
+    if (['mp4', 'mov'].contains(ext)) type = 'video';
+    if (['mp3', 'wav'].contains(ext)) type = 'audio';
+
+    saveFile(path, type);
+  }
+
+  void saveFile(String path, String type) {
+    final TextEditingController c = TextEditingController();
 
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text("Ajouter description"),
-        content: TextField(controller: c),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text("Annuler"),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final desc = c.text.trim();
-              if (desc.isEmpty) return;
-
-              final emb = AIHelper.embed(desc).toString();
-
-              await db.insert(img.path, desc, emb);
-
-              Navigator.pop(ctx);
-              load();
-            },
-            child: Text("Enregistrer"),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void confirmDelete(int id) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text("Supprimer ?"),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text("Annuler"),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              await db.delete(id);
-              Navigator.pop(ctx);
-              load();
-            },
-            child: Text("Supprimer"),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void openImage(String path) {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => Scaffold(
-          backgroundColor: Colors.black,
-          appBar: AppBar(backgroundColor: Colors.black),
-          body: Center(
-            child: Image.file(File(path)),
+      builder: (_) => AlertDialog(
+        title: const Text("Ajouter une description"),
+        content: TextField(
+          controller: c,
+          decoration: const InputDecoration(
+            hintText: "Ex: Voyage à Paris",
           ),
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text("Annuler"),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              try {
+                final desc = c.text.trim();
+
+                if (desc.isEmpty) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text("Description obligatoire")),
+                  );
+                  return;
+                }
+
+                print("Saving...");
+
+                // ✅ embedding sécurisé
+                final embList = AIHelper.embed(desc);
+                final embString = embList.join(',');
+
+                await db.insert({
+                  'path': path,
+                  'type': type,
+                  'description': desc,
+                  'embedding': embString,
+                  'date': DateTime.now().toString(),
+                });
+
+                print("Saved!");
+
+                Navigator.pop(context);
+
+                await load();
+
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text("Ajout réussi ✅")),
+                );
+              } catch (e) {
+                print("SAVE ERROR: $e");
+
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text("Erreur: $e")),
+                );
+              }
+            },
+            child: const Text("Save"),
+          )
+        ],
+      ),
+    );
+  }
+
+  Icon getIcon(String type) {
+    switch (type) {
+      case 'video':
+        return const Icon(Icons.videocam, size: 40);
+      case 'audio':
+        return const Icon(Icons.audiotrack, size: 40);
+      case 'doc':
+        return const Icon(Icons.description, size: 40);
+      default:
+        return const Icon(Icons.image, size: 40);
+    }
+  }
+
+  Widget buildCard(Map<String, Object?> f) {
+    return Card(
+      child: Column(
+        children: [
+          Expanded(
+            child: f['type'] == 'image'
+                ? Image.file(File(f['path'] as String), fit: BoxFit.cover)
+                : Center(child: getIcon(f['type'] as String)),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: Text(f['description'] as String),
+          ),
+        ],
       ),
     );
   }
@@ -129,125 +183,48 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: Text("Smart Media AI"),
-        centerTitle: true,
-      ),
-
+      appBar: AppBar(title: const Text("Smart Search")),
       body: Column(
         children: [
-          /// 🔍 SEARCH
           Padding(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(10),
             child: TextField(
-              controller: searchController,
               onChanged: search,
               decoration: InputDecoration(
                 hintText: "Rechercher...",
-                prefixIcon: Icon(Icons.search),
-                filled: true,
-                fillColor: Colors.white,
+                prefixIcon: const Icon(Icons.search),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(30),
-                  borderSide: BorderSide.none,
                 ),
               ),
             ),
           ),
-
-          /// 🖼️ GRID
           Expanded(
             child: GridView.builder(
-              padding: EdgeInsets.all(10),
               itemCount: filtered.length,
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                crossAxisSpacing: 10,
-                mainAxisSpacing: 10,
-              ),
-              itemBuilder: (context, index) {
-                final file = filtered[index];
-
-                return GestureDetector(
-                  onTap: () => openImage(file['path']),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(20),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black12,
-                          blurRadius: 6,
-                        )
-                      ],
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(20),
-                      child: Stack(
-                        children: [
-                          Positioned.fill(
-                            child: Image.file(
-                              File(file['path']),
-                              fit: BoxFit.cover,
-                            ),
-                          ),
-
-                          /// Gradient overlay
-                          Positioned.fill(
-                            child: Container(
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  begin: Alignment.bottomCenter,
-                                  end: Alignment.topCenter,
-                                  colors: [
-                                    Colors.black54,
-                                    Colors.transparent
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-
-                          /// Description
-                          Positioned(
-                            bottom: 8,
-                            left: 8,
-                            right: 8,
-                            child: Text(
-                              file['description'],
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-
-                          /// Delete
-                          Positioned(
-                            top: 8,
-                            right: 8,
-                            child: GestureDetector(
-                              onTap: () => confirmDelete(file['id']),
-                              child: CircleAvatar(
-                                backgroundColor: Colors.black54,
-                                child: Icon(Icons.delete, color: Colors.white),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                );
-              },
+              gridDelegate:
+              const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2),
+              itemBuilder: (_, i) => buildCard(filtered[i]),
             ),
           ),
         ],
       ),
-
-      floatingActionButton: FloatingActionButton(
-        onPressed: add,
-        child: Icon(Icons.add),
+      floatingActionButton: Column(
+        mainAxisAlignment: MainAxisAlignment.end,
+        children: [
+          FloatingActionButton(
+            onPressed: addImage,
+            heroTag: "img",
+            child: const Icon(Icons.image),
+          ),
+          const SizedBox(height: 10),
+          FloatingActionButton(
+            onPressed: addFile,
+            heroTag: "file",
+            child: const Icon(Icons.attach_file),
+          ),
+        ],
       ),
     );
   }

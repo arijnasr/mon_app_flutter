@@ -1,56 +1,50 @@
 import 'package:sqflite/sqflite.dart';
-import 'package:path/path.dart' as p;
+import 'package:path/path.dart';
 
 class DBHelper {
   static Database? _db;
 
   Future<Database> get database async {
-    if (_db != null) return _db!;
-    _db = await initDB();
+    _db ??= await initDB();
     return _db!;
   }
 
   Future<Database> initDB() async {
-    final path = p.join(await getDatabasesPath(), 'media.db');
+    final path = join(await getDatabasesPath(), 'media.db');
 
     return await openDatabase(
       path,
-      version: 1,
+      version: 3, // 🔥 augmenter version
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE media(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             path TEXT,
+            type TEXT,
             description TEXT,
-            embedding TEXT
+            embedding TEXT,
+            date TEXT
           )
         ''');
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute("ALTER TABLE media ADD COLUMN type TEXT");
+        }
+        if (oldVersion < 3) {
+          await db.execute("ALTER TABLE media ADD COLUMN date TEXT");
+        }
       },
     );
   }
 
-  Future<int> insert(String path, String desc, String emb) async {
+  Future<int> insert(Map<String, Object?> data) async {
     final dbClient = await database;
-
-    return await dbClient.insert('media', {
-      'path': path,
-      'description': desc,
-      'embedding': emb,
-    });
+    return await dbClient.insert('media', data);
   }
 
-  Future<List<Map<String, dynamic>>> getAll() async {
+  Future<List<Map<String, Object?>>> getAll() async {
     final dbClient = await database;
-    return await dbClient.query('media', orderBy: 'id DESC');
-  }
-
-  Future<int> delete(int id) async {
-    final dbClient = await database;
-
-    return await dbClient.delete(
-      'media',
-      where: 'id = ?',
-      whereArgs: [id],
-    );
+    return await dbClient.query('media');
   }
 }
